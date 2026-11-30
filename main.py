@@ -1,10 +1,11 @@
 import logging
+from typing import Annotated
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from repository import ModerationRulesRepository
+from repository import ItemsRepository, ModerationRulesRepository, get_connection
 from schemas import PredictRequest
 from service import ModerationService
 
@@ -31,6 +32,27 @@ async def root() -> dict[str, str]:
     },
 )
 async def predict(payload: PredictRequest) -> bool:
+    return moderation_service.predict(payload)
+
+
+@app.post(
+    "/simple_predict",
+    response_model=bool,
+    response_description="true — есть нарушения, false — нарушений нет",
+    responses={
+        400: {"description": "Некорректный item_id"},
+        404: {"description": "Объявление не найдено"},
+        500: {"description": "Внутренняя ошибка"},
+        "4XX": {"description": "Ошибка запроса"},
+    },
+)
+async def simple_predict(
+    item_id: Annotated[int, Query(gt=0, le=2_147_483_647)],
+) -> bool:
+    async with get_connection() as connection:
+        payload = await ItemsRepository(connection).get_for_prediction(item_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="Объявление не найдено")
     return moderation_service.predict(payload)
 
 
