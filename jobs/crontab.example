@@ -1,0 +1,4 @@
+PROJECT="/opt/backend"
+
+*/5 * * * * cd "$PROJECT" && /bin/mkdir -p logs && "$PROJECT/.venv/bin/python" -m jobs.moderation_monitor >> "$PROJECT/logs/cron.log" 2>&1
+0 3 * * * cd "$PROJECT" && /bin/mkdir -p logs && "$PROJECT/.venv/bin/python" -m jobs.outbox_cleanup >> "$PROJECT/logs/cron.log" 2>&1

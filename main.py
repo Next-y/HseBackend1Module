@@ -1,19 +1,18 @@
 import logging
-from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from repository import ItemsRepository, ModerationRulesRepository, get_connection
-from schemas import PredictRequest
-from service import ModerationService
+from audit import log_prediction
+from repository import ItemsRepository, ModerationRepository, get_connection
+from schemas import AsyncPredictRequest, Id, ModerationResult, PendingTask, PredictRequest
+from service import moderation_service
 
 
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Модерация объявлений")
-moderation_service = ModerationService(ModerationRulesRepository())
 
 
 @app.get("/")
@@ -31,8 +30,10 @@ async def root() -> dict[str, str]:
         "4XX": {"description": "Ошибка запроса"},
     },
 )
-async def predict(payload: PredictRequest) -> bool:
-    return moderation_service.predict(payload)
+async def predict(payload: PredictRequest, background_tasks: BackgroundTasks) -> bool:
+    result = moderation_service.predict(payload)
+    background_tasks.add_task(log_prediction, payload.item_id, result, "/predict")
+    return result
 
 
 @app.post(
@@ -46,14 +47,40 @@ async def predict(payload: PredictRequest) -> bool:
         "4XX": {"description": "Ошибка запроса"},
     },
 )
-async def simple_predict(
-    item_id: Annotated[int, Query(gt=0, le=2_147_483_647)],
-) -> bool:
+async def simple_predict(item_id: Id, background_tasks: BackgroundTasks) -> bool:
     async with get_connection() as connection:
         payload = await ItemsRepository(connection).get_for_prediction(item_id)
     if payload is None:
         raise HTTPException(status_code=404, detail="Объявление не найдено")
-    return moderation_service.predict(payload)
+    result = moderation_service.predict(payload)
+    background_tasks.add_task(log_prediction, item_id, result, "/simple_predict")
+    return result
+
+
+@app.post("/async_predict", responses={
+    400: {"description": "Некорректный item_id"},
+    404: {"description": "Объявление не найдено"},
+    "4XX": {"description": "Ошибка запроса"},
+})
+async def async_predict(payload: AsyncPredictRequest) -> PendingTask:
+    async with get_connection() as connection:
+        task_id = await ModerationRepository(connection).create(payload.item_id)
+    if task_id is None:
+        raise HTTPException(status_code=404, detail="Объявление не найдено")
+    return PendingTask(task_id=task_id)
+
+
+@app.get("/moderation_result/{task_id}", responses={
+    400: {"description": "Некорректный task_id"},
+    404: {"description": "Задача не найдена"},
+    "4XX": {"description": "Ошибка запроса"},
+})
+async def moderation_result(task_id: Id) -> ModerationResult:
+    async with get_connection() as connection:
+        result = await ModerationRepository(connection).get(task_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Задача не найдена")
+    return result
 
 
 @app.exception_handler(RequestValidationError)

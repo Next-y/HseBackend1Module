@@ -6,3 +6,4 @@ asyncpg==0.32.0
 psycopg2-binary==2.9.13
 sqlparse==0.6.1
 PyYAML==6.0.3
+aiokafka==0.12.0

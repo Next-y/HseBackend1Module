@@ -1,10 +1,11 @@
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from uuid import uuid4
 
 import asyncpg
 
-from schemas import PredictRequest
+from schemas import ModerationEvent, ModerationResult, PredictRequest
 
 
 DATABASE_URL = "postgresql://postgres:postgres@localhost:5435/hw"
@@ -70,3 +71,44 @@ class ItemsRepository:
             item_id,
         )
         return PredictRequest(**row) if row is not None else None
+
+
+class ModerationRepository:
+    def __init__(self, connection: asyncpg.Connection):
+        self.connection = connection
+
+    async def create(self, item_id: int) -> int | None:
+        async with self.connection.transaction():
+            task = await self.connection.fetchrow(
+                """
+                INSERT INTO moderation_results (item_id)
+                SELECT id FROM items WHERE id = $1
+                RETURNING id, created_at
+                """,
+                item_id,
+            )
+            if task is None:
+                return None
+
+            event = ModerationEvent(
+                event_id=uuid4(), task_id=task["id"], item_id=item_id,
+                created_at=task["created_at"],
+            )
+            await self.connection.execute(
+                """
+                INSERT INTO outbox (event_id, topic, key, payload)
+                VALUES ($1, 'moderation.requests', $2, $3)
+                """,
+                event.event_id, str(item_id), event.model_dump_json(),
+            )
+            return event.task_id
+
+    async def get(self, task_id: int) -> ModerationResult | None:
+        row = await self.connection.fetchrow(
+            """
+            SELECT id AS task_id, status, is_violation, error_message
+            FROM moderation_results WHERE id = $1
+            """,
+            task_id,
+        )
+        return ModerationResult(**row) if row else None

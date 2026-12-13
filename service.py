@@ -12,3 +12,6 @@ class ModerationService:
 
         minimum_images = self.repository.get_minimum_images()
         return advertisement.images_qty < minimum_images
+
+
+moderation_service = ModerationService(ModerationRulesRepository())
