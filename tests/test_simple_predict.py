@@ -9,6 +9,7 @@ pytestmark = pytest.mark.anyio
 @pytest.mark.parametrize(
     "verified, images_qty, expected", [(False, 0, True), (False, 1, False), (True, 0, False)]
 )
+@pytest.mark.integration
 async def test_simple_predict(api, create_item, verified, images_qty, expected):
     _, item_id = await create_item(verified, images_qty)
     response = await api.post("/simple_predict", params={"item_id": item_id})
@@ -16,6 +17,7 @@ async def test_simple_predict(api, create_item, verified, images_qty, expected):
     assert response.json() is expected
 
 
+@pytest.mark.integration
 async def test_repository_data(db, create_item):
     seller_id, item_id = await create_item(True, 4)
     user = await db.fetchrow(
@@ -35,6 +37,7 @@ async def test_repository_data(db, create_item):
     }
 
 
+@pytest.mark.integration
 async def test_item_not_found(db, api):
     item_id = await db.fetchval("SELECT nextval(pg_get_serial_sequence('items', 'id'))")
     response = await api.post("/simple_predict", params={"item_id": item_id})

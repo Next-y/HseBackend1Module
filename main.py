@@ -1,18 +1,28 @@
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
 
 from audit import log_prediction
-from repository import ItemsRepository, ModerationRepository, get_connection
+from cache import redis_client
+from repository import moderation_repository
 from schemas import AsyncPredictRequest, Id, ModerationResult, PendingTask, PredictRequest
 from service import moderation_service
 
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Модерация объявлений")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with redis_client:
+        yield
+
+
+app = FastAPI(title="Модерация объявлений", lifespan=lifespan)
 
 
 @app.get("/")
@@ -31,7 +41,7 @@ async def root() -> dict[str, str]:
     },
 )
 async def predict(payload: PredictRequest, background_tasks: BackgroundTasks) -> bool:
-    result = moderation_service.predict(payload)
+    result = await moderation_service.predict(payload)
     background_tasks.add_task(log_prediction, payload.item_id, result, "/predict")
     return result
 
@@ -48,11 +58,9 @@ async def predict(payload: PredictRequest, background_tasks: BackgroundTasks) ->
     },
 )
 async def simple_predict(item_id: Id, background_tasks: BackgroundTasks) -> bool:
-    async with get_connection() as connection:
-        payload = await ItemsRepository(connection).get_for_prediction(item_id)
-    if payload is None:
+    result = await moderation_repository.predict_item(item_id, moderation_service.predict)
+    if result is None:
         raise HTTPException(status_code=404, detail="Объявление не найдено")
-    result = moderation_service.predict(payload)
     background_tasks.add_task(log_prediction, item_id, result, "/simple_predict")
     return result
 
@@ -63,8 +71,7 @@ async def simple_predict(item_id: Id, background_tasks: BackgroundTasks) -> bool
     "4XX": {"description": "Ошибка запроса"},
 })
 async def async_predict(payload: AsyncPredictRequest) -> PendingTask:
-    async with get_connection() as connection:
-        task_id = await ModerationRepository(connection).create(payload.item_id)
+    task_id = await moderation_repository.create(payload.item_id)
     if task_id is None:
         raise HTTPException(status_code=404, detail="Объявление не найдено")
     return PendingTask(task_id=task_id)
@@ -76,11 +83,26 @@ async def async_predict(payload: AsyncPredictRequest) -> PendingTask:
     "4XX": {"description": "Ошибка запроса"},
 })
 async def moderation_result(task_id: Id) -> ModerationResult:
-    async with get_connection() as connection:
-        result = await ModerationRepository(connection).get(task_id)
+    result = await moderation_repository.get(task_id)
     if result is None:
         raise HTTPException(status_code=404, detail="Задача не найдена")
     return result
+
+
+@app.post("/close", responses={
+    400: {"description": "Некорректный item_id"},
+    404: {"description": "Объявление не найдено"},
+    503: {"description": "Кэш недоступен"},
+    "4XX": {"description": "Ошибка запроса"},
+})
+async def close(item_id: Id):
+    try:
+        closed = await moderation_repository.close(item_id)
+    except RedisError as exc:
+        raise HTTPException(status_code=503, detail="Кэш недоступен") from exc
+    if not closed:
+        raise HTTPException(status_code=404, detail="Объявление не найдено")
+    return {"item_id": item_id, "is_closed": True}
 
 
 @app.exception_handler(RequestValidationError)

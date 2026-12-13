@@ -20,6 +20,13 @@ python -m jobs.outbox_relay
 python -m jobs.moderation_worker
 ```
 
-Тесты — `python -m pytest -q`. В `jobs/crontab.example` замени `/opt/backend` на путь к проекту.
+Объявление закрывается через `POST /close?item_id=1`.
+
+```sh
+pytest -m "not integration"
+pytest -m integration
+```
+
+Для интеграционных тестов нужны PostgreSQL и Redis. В `jobs/crontab.example` замени `/opt/backend` на путь к проекту.
 
 Если API перезапустится сразу после ответа, запись аудита может потеряться, потому что BackgroundTasks работает в том же процессе. Задачу модерации и событие в outbox сохраняем в одной транзакции PostgreSQL, поэтому после перезапуска обработка продолжится.

@@ -8,8 +8,10 @@ import asyncpg
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, TopicPartition
 from aiokafka.errors import KafkaError
 from pydantic import ValidationError
+from redis.exceptions import RedisError
 
-from repository import ItemsRepository, get_connection
+from cache import redis_client
+from repository import ItemsRepository, get_connection, moderation_repository
 from schemas import ModerationEvent
 from service import moderation_service
 
@@ -49,11 +51,14 @@ async def handle_event(event: ModerationEvent):
             if not await claim_event(connection, event.event_id):
                 return
 
+            item = await ItemsRepository(connection).get_for_prediction(event.item_id)
             task = await connection.fetchrow(
-                "SELECT item_id, status FROM moderation_results WHERE id = $1 FOR UPDATE",
+                "SELECT item_id, status FROM moderation_results WHERE id = $1",
                 event.task_id,
             )
             if not task:
+                if await connection.fetchval("SELECT is_closed FROM items WHERE id = $1", event.item_id):
+                    return
                 raise PermanentModerationError("Задача не найдена")
             if task["status"] != "pending":
                 return
@@ -62,18 +67,18 @@ async def handle_event(event: ModerationEvent):
             if task["item_id"] != event.item_id:
                 raise PermanentModerationError("Неверный item_id")
 
-            item = await ItemsRepository(connection).get_for_prediction(event.item_id)
             if item is None:
                 raise PermanentModerationError("Объявление не найдено")
-            result = moderation_service.predict(item)
+            result = await moderation_service.predict(item)
             await connection.execute(
                 """
                 UPDATE moderation_results
                 SET status = 'completed', is_violation = $2, processed_at = now()
-                WHERE id = $1
+                WHERE id = $1 AND status = 'pending'
                 """,
                 event.task_id, result,
             )
+            await moderation_repository.invalidate(event.item_id, event.task_id)
     except ValidationError as exc:
         raise PermanentModerationError("Некорректные данные объявления") from exc
     except (
@@ -102,14 +107,16 @@ async def send_to_dlq(producer, msg, error, attempts, event=None):
         if event and not await claim_event(connection, event.event_id):
             return
         if type(task_id) is int and 0 < task_id <= 2_147_483_647:
-            await connection.execute(
+            item_id = await connection.fetchval(
                 """
                 UPDATE moderation_results
                 SET status = 'failed', error_message = $2, processed_at = now()
                 WHERE id = $1 AND status = 'pending'
+                RETURNING item_id
                 """,
                 task_id, str(error),
             )
+            await moderation_repository.invalidate(item_id, task_id)
         await producer.send_and_wait(
             "moderation.requests.dlq", key=msg.key, value=json.dumps(body).encode()
         )
@@ -152,11 +159,12 @@ async def main():
             await consumer.start()
             async for msg in consumer:
                 await process_message(consumer, producer, msg)
-        except (KafkaError, OSError, asyncpg.PostgresError, asyncpg.InterfaceError) as exc:
+        except (KafkaError, RedisError, OSError, asyncpg.PostgresError, asyncpg.InterfaceError) as exc:
             logging.warning("Ошибка воркера: %s", exc)
         finally:
             await consumer.stop()
             await producer.stop()
+            await redis_client.aclose()
         await asyncio.sleep(5)
 
 

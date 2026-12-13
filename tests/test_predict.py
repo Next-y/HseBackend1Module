@@ -65,7 +65,7 @@ def test_extra_field(client, payload):
 
 
 def test_service_error(client, payload, monkeypatch):
-    def fail_prediction(advertisement):
+    async def fail_prediction(advertisement):
         raise RuntimeError("Test error")
 
     monkeypatch.setattr(moderation_service, "predict", fail_prediction)
